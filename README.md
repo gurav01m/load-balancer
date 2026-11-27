@@ -171,7 +171,7 @@ Run one with `--scenario sticky`, and pick the algorithm with `--algorithm least
 docker compose up --build
 ```
 
-Open http://localhost:8080/lb/dashboard. Stop and start a backend from another terminal to see failover:
+Then open `http://localhost:8080/lb/dashboard` in your browser. Stop and start a backend from another terminal to see failover:
 
 ```bash
 docker compose stop backend-2
@@ -209,7 +209,7 @@ Start the load balancer with 4 worker processes:
 python3 -m lb --config config.json --algorithm least_connections --workers 4
 ```
 
-Open the web dashboard at http://127.0.0.1:8080/lb/dashboard and press **Send 50 requests**, or use the terminal dashboard:
+Open `http://127.0.0.1:8080/lb/dashboard` in your browser and press **Send 50 requests**, or use the terminal dashboard:
 
 ```bash
 python3 -m lb.dashboard --url http://127.0.0.1:8080
