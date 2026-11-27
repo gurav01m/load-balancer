@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit and end-to-end tests
+        run: python -m unittest -v
+      - name: Failover demo
+        run: python demo/run_demo.py --algorithm least_connections
+
+  docker:
+    name: Docker Compose smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start load balancer and 3 backends
+        run: docker compose up -d --build
+      - name: Wait until all 3 backends are healthy
+        run: |
+          for i in $(seq 30); do
+            if curl -sf localhost:8080/lb/stats | python3 -c "import json,sys; sys.exit(json.load(sys.stdin)['healthy_backends'] != 3)" 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Traffic reaches every backend
+        run: |
+          for i in $(seq 30); do curl -sf localhost:8080/; done \
+            | python3 -c "import sys,json,collections; c=collections.Counter(json.loads(l)['backend'] for l in sys.stdin); print(dict(c)); assert len(c) == 3 and sum(c.values()) == 30"
+      - name: Failover when backend-2 stops
+        run: |
+          docker compose stop backend-2
+          for i in $(seq 30); do curl -sf localhost:8080/; done \
+            | python3 -c "import sys,json,collections; c=collections.Counter(json.loads(l)['backend'] for l in sys.stdin); print(dict(c)); assert 'backend-2' not in c and sum(c.values()) == 30"
+      - name: Dashboard is served
+        run: curl -sf localhost:8080/lb/dashboard | grep -q "Load Balancer Dashboard"
+      - name: Logs
+        if: always()
+        run: docker compose logs lb
+      - name: Stop
+        if: always()
+        run: docker compose down
