@@ -1,0 +1,19 @@
+{
+  "listen": { "host": "127.0.0.1", "port": 8080 },
+  "algorithm": "round_robin",
+  "backends": [
+    { "name": "backend-1", "host": "127.0.0.1", "port": 8001, "weight": 5 },
+    { "name": "backend-2", "host": "127.0.0.1", "port": 8002, "weight": 3 },
+    { "name": "backend-3", "host": "127.0.0.1", "port": 8003, "weight": 1 }
+  ],
+  "max_retries": 1,
+  "connect_timeout": 2.0,
+  "read_timeout": 10.0,
+  "health_check": {
+    "path": "/health",
+    "interval": 1.0,
+    "timeout": 1.0,
+    "unhealthy_threshold": 2,
+    "healthy_threshold": 1
+  }
+}
