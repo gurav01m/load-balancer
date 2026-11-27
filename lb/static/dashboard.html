@@ -8,7 +8,7 @@
 <style>
   :root {
     --bg: #0f1419; --panel: #171e26; --border: #26313d; --text: #e6edf3;
-    --muted: #8b98a5; --up: #3fb950; --down: #f85149; --accent: #58a6ff;
+    --muted: #8b98a5; --up: #3fb950; --down: #f85149; --warn: #d29922; --accent: #58a6ff;
   }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
@@ -22,11 +22,13 @@
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-bottom: 16px; }
   .card { background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--color); border-radius: 10px; padding: 14px 16px; }
   .card.down { opacity: .75; border-left-color: var(--down); }
+  .card.open { border-left-color: var(--warn); }
   .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
   .card-head span.name { font-weight: 600; }
   .pill { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px; }
   .pill.up { background: rgba(63,185,80,.15); color: var(--up); }
   .pill.down { background: rgba(248,81,73,.15); color: var(--down); }
+  .pill.open { background: rgba(210,153,34,.15); color: var(--warn); }
   .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; color: var(--muted); font-size: 13px; }
   .metrics b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
   .bar { height: 6px; background: var(--border); border-radius: 3px; margin-top: 12px; overflow: hidden; }
@@ -40,7 +42,7 @@
   .log { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; font-size: 13px; }
   .log li { padding: 4px 0; border-bottom: 1px solid var(--border); }
   .log time { color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
-  .log .up { color: var(--up); } .log .down { color: var(--down); }
+  .log .up { color: var(--up); } .log .down { color: var(--down); } .log .open { color: var(--warn); }
   button { background: var(--accent); color: #0b1117; border: 0; border-radius: 6px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
   .traffic { display: flex; gap: 10px; align-items: center; margin-left: auto; }
@@ -55,7 +57,9 @@
     <div class="summary">
       <span>algorithm <b id="algorithm">-</b></span>
       <span>uptime <b id="uptime">-</b></span>
+      <span>workers <b id="workers">-</b></span>
       <span>requests <b id="total">-</b></span>
+      <span>rate-limited <b id="limited">-</b></span>
       <span>healthy <b id="healthy">-</b></span>
     </div>
     <div class="traffic">
@@ -98,20 +102,29 @@ function logEvent(text, cls) {
   log.prepend(li);
 }
 
+// One word for a backend's state: DOWN (health check), OPEN (circuit breaker) or UP.
+function state(b) {
+  if (!b.healthy) return { cls: "down", label: "DOWN" };
+  if (b.circuit !== "closed") return { cls: "open", label: "CIRCUIT OPEN" };
+  return { cls: "up", label: "UP" };
+}
+
 function renderCards(stats) {
   const total = stats.backends.reduce((sum, b) => sum + b.total_requests, 0) || 1;
   $("cards").innerHTML = stats.backends.map((b, i) => `
-    <div class="card ${b.healthy ? "" : "down"}" style="--color:${COLORS[i % COLORS.length]}">
+    <div class="card ${state(b).cls}" style="--color:${COLORS[i % COLORS.length]}">
       <div class="card-head">
         <span class="name">${b.name}</span>
-        <span class="pill ${b.healthy ? "up" : "down"}">${b.healthy ? "UP" : "DOWN"}</span>
+        <span class="pill ${state(b).cls}">${state(b).label}</span>
       </div>
       <div class="addr">${b.address} &middot; weight ${b.weight}</div>
       <div class="metrics" style="margin-top:10px">
         <span>active <b>${b.active_connections}</b></span>
         <span>total <b>${b.total_requests}</b></span>
         <span>failed <b>${b.failed_requests}</b></span>
+        <span>5xx <b>${b.server_errors}</b></span>
         <span>avg <b>${b.avg_response_ms} ms</b></span>
+        <span title="TCP connections opened; fewer than requests means keep-alive reuse">conns <b>${b.connections_opened}</b></span>
       </div>
       <div class="bar"><div style="width:${(100 * b.total_requests / total).toFixed(1)}%"></div></div>
     </div>`).join("");
@@ -149,9 +162,12 @@ function trackChanges(stats, now) {
     (history[b.name] ||= []).push(rps);
     if (history[b.name].length > HISTORY) history[b.name].shift();
 
-    if (!before) logEvent(`${b.name} is ${b.healthy ? "UP" : "DOWN"}`, b.healthy ? "up" : "down");
-    else if (before.healthy !== b.healthy) {
-      logEvent(b.healthy ? `${b.name} came back UP` : `${b.name} went DOWN`, b.healthy ? "up" : "down");
+    const now_ = state(b);
+    if (!before) logEvent(`${b.name} is ${now_.label}`, now_.cls);
+    else if (state(before).label !== now_.label) {
+      const text = { up: "is UP (back in rotation)", down: "went DOWN (health check)",
+                     open: "circuit OPEN (too many errors)" }[now_.cls];
+      logEvent(`${b.name} ${text}`, now_.cls);
     }
   });
 }
@@ -166,6 +182,8 @@ async function poll() {
     $("algorithm").textContent = stats.algorithm;
     $("uptime").textContent = `${Math.floor(stats.uptime_seconds)} s`;
     $("total").textContent = stats.total_requests;
+    $("workers").textContent = stats.workers;
+    $("limited").textContent = stats.rate_limited;
     $("healthy").textContent = `${stats.healthy_backends} / ${stats.backends.length}`;
     renderCards(stats);
     renderChart(stats);
@@ -182,7 +200,7 @@ $("send").onclick = async () => {
   async function worker() {
     while (next < 50) {
       next++;
-      try { (await fetch("/?from=dashboard", { cache: "no-store" })).ok ? ok++ : failed++; }
+      try { (await fetch("/?from=dashboard", { cache: "no-store" })).ok ? ok++ : failed++; }  // 429 and 5xx count as failed
       catch { failed++; }
     }
   }

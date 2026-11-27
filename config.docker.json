@@ -1,6 +1,10 @@
 {
-  "listen": { "host": "0.0.0.0", "port": 8080 },
+  "listen": {
+    "host": "0.0.0.0",
+    "port": 8080
+  },
   "algorithm": "round_robin",
+  "workers": 1,
   "backends": [
     { "name": "backend-1", "host": "backend-1", "port": 8001, "weight": 5 },
     { "name": "backend-2", "host": "backend-2", "port": 8002, "weight": 3 },
@@ -9,11 +13,19 @@
   "max_retries": 1,
   "connect_timeout": 2.0,
   "read_timeout": 10.0,
+  "pool_size": 16,
+  "client_idle_timeout": 15.0,
+  "hash_header": "X-Session-Id",
   "health_check": {
     "path": "/health",
     "interval": 1.0,
     "timeout": 1.0,
     "unhealthy_threshold": 2,
     "healthy_threshold": 1
-  }
+  },
+  "circuit_breaker": {
+    "failure_threshold": 5,
+    "cooldown": 10.0
+  },
+  "rate_limit": null
 }
