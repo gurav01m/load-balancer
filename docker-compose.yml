@@ -1,0 +1,32 @@
+# docker compose up --build
+#   dashboard: http://localhost:8080/lb/dashboard
+#   failover:  docker compose stop backend-2   /   docker compose start backend-2
+#   algorithm: ALGORITHM=least_connections docker compose up --build
+
+services:
+  lb:
+    build: .
+    command: python -m lb --config config.docker.json --algorithm ${ALGORITHM:-round_robin}
+    ports:
+      - "8080:8080"
+    depends_on:
+      - backend-1
+      - backend-2
+      - backend-3
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/lb/stats')"]
+      interval: 5s
+      timeout: 2s
+      retries: 3
+
+  backend-1:
+    build: .
+    command: python demo/backend.py --host 0.0.0.0 --port 8001 --name backend-1 --delay 0.02
+
+  backend-2:
+    build: .
+    command: python demo/backend.py --host 0.0.0.0 --port 8002 --name backend-2 --delay 0.02
+
+  backend-3:
+    build: .
+    command: python demo/backend.py --host 0.0.0.0 --port 8003 --name backend-3 --delay 0.02

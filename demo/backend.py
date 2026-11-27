@@ -46,13 +46,14 @@ def make_handler(name: str, delay: float):
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 inside Docker")
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--name", required=True)
     parser.add_argument("--delay", type=float, default=0.0, help="seconds to sleep per request")
     args = parser.parse_args()
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(args.name, args.delay))
-    print(f"{args.name} listening on http://127.0.0.1:{args.port}", flush=True)
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(args.name, args.delay))
+    print(f"{args.name} listening on http://{args.host}:{args.port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
