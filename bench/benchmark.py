@@ -1,66 +1,72 @@
 """Benchmark:  python3 bench/benchmark.py
 
 Experiment 1 - algorithms with one slow server.
-    backend-1 and backend-2 answer in ~20 ms, backend-3 takes ~200 ms
-    (think: an old machine, or one that is busy). Each algorithm gets the
-    same load, and we measure throughput and latency percentiles.
+    backend-1 and backend-2 answer in ~20 ms, backend-3 takes ~200 ms.
+    Each algorithm gets the same load; we measure throughput and latency.
 
 Experiment 2 - proxy overhead.
-    One client, one request at a time, backends with no delay. Compares
-    calling a backend directly with going through the load balancer.
+    One client, one request at a time, backends with no delay: calling a
+    backend directly vs going through the load balancer.
 
-Writes bench/results.md (tables) and bench/results.svg (charts).
+Experiment 3 - connection reuse.
+    New TCP connections everywhere (v1) vs pooled backend connections vs
+    pooling plus keep-alive clients.
+
+Experiment 4 - worker processes.
+    The same keep-alive load with 1, 2, 3 and 4 worker processes.
+
+Writes bench/results.md, bench/results.svg and bench/scaling.svg.
 """
 
 import argparse
-import asyncio
 import json
-import math
-import socket
-import statistics
+import os
+import platform
 import subprocess
 import sys
 import tempfile
 import time
-from collections import Counter
 from pathlib import Path
+
+from charts import algorithms_svg, scaling_svg
+from loadgen import measure
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "bench"
 LB_PORT = 9080
-BACKENDS = [  # name, port, weight, delay in seconds
+SLOW_SETUP = [  # name, port, weight, delay in seconds
     ("backend-1", 9001, 3, 0.02),
     ("backend-2", 9002, 3, 0.02),
     ("backend-3", 9003, 1, 0.20),
 ]
+FAST_SETUP = [(f"backend-{i}", 9000 + i, 1, 0.0) for i in range(1, 7)]
 ALGORITHMS = ["round_robin", "weighted", "least_connections"]
 
 
 # ---- process helpers ---------------------------------------------------
 
-def start_backends(delays: bool) -> list[subprocess.Popen]:
-    procs = []
-    for name, port, _, delay in BACKENDS:
-        procs.append(subprocess.Popen(
-            [sys.executable, str(ROOT / "demo" / "backend.py"), "--port", str(port),
-             "--name", name, "--delay", str(delay if delays else 0)],
-            stdout=subprocess.DEVNULL,
-        ))
-    for _, port, _, _ in BACKENDS:
+def start_backends(setup: list) -> list[subprocess.Popen]:
+    procs = [
+        subprocess.Popen([sys.executable, str(ROOT / "demo" / "backend.py"), "--port", str(port),
+                          "--name", name, "--delay", str(delay)], stdout=subprocess.DEVNULL)
+        for name, port, _, delay in setup
+    ]
+    for _, port, _, _ in setup:
         wait_for_port(port)
     return procs
 
 
-def start_lb(algorithm: str, config_path: Path) -> subprocess.Popen:
+def start_lb(tmp: Path, setup: list, **settings) -> subprocess.Popen:
     config = {
         "listen": {"host": "127.0.0.1", "port": LB_PORT},
-        "algorithm": algorithm,
-        "backends": [{"name": n, "port": p, "weight": w} for n, p, w, _ in BACKENDS],
+        "backends": [{"name": n, "port": p, "weight": w} for n, p, w, _ in setup],
         "health_check": {"interval": 1.0},
+        **settings,
     }
-    config_path.write_text(json.dumps(config))
-    proc = subprocess.Popen([sys.executable, "-m", "lb", "--config", str(config_path)],
-                            cwd=ROOT, stderr=subprocess.DEVNULL)
+    path = tmp / "config.json"
+    path.write_text(json.dumps(config))
+    proc = subprocess.Popen([sys.executable, "-m", "lb", "--config", str(path)],
+                            cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     wait_for_port(LB_PORT)
     return proc
 
@@ -73,6 +79,7 @@ def stop(procs: list[subprocess.Popen]) -> None:
 
 
 def wait_for_port(port: int, timeout: float = 10.0) -> None:
+    import socket
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
@@ -83,116 +90,117 @@ def wait_for_port(port: int, timeout: float = 10.0) -> None:
     raise RuntimeError(f"nothing listening on port {port}")
 
 
-# ---- load generator ----------------------------------------------------
-
-async def one_request(port: int) -> tuple[float, str]:
-    """Returns (latency in ms, name of the backend that answered or 'error')."""
-    started = time.perf_counter()
-    try:
-        reader, writer = await asyncio.open_connection("127.0.0.1", port)
-        writer.write(b"GET / HTTP/1.1\r\nHost: bench\r\nConnection: close\r\n\r\n")
-        await writer.drain()
-        response = await reader.read()
-        writer.close()
-    except OSError:
-        return (time.perf_counter() - started) * 1000, "error"
-    latency = (time.perf_counter() - started) * 1000
-    if not response.startswith(b"HTTP/1.") or response.split()[1] != b"200":
-        return latency, "error"
-    for line in response.split(b"\r\n"):
-        if line.lower().startswith(b"x-backend:"):
-            return latency, line.split(b":", 1)[1].strip().decode()
-    return latency, "unknown"
+def median_run(runs: int, run) -> dict:
+    """Run a measurement several times and keep the one with the median throughput.
+    On a laptop, other programs and CPU frequency changes make single runs noisy."""
+    results = sorted((run() for _ in range(runs)), key=lambda r: r["throughput"])
+    return results[len(results) // 2]
 
 
-async def run_load(port: int, total: int, concurrency: int) -> dict:
-    latencies: list[float] = []
-    served_by: Counter = Counter()
-    remaining = total
-
-    async def client():
-        nonlocal remaining
-        while remaining > 0:
-            remaining -= 1
-            latency, backend = await one_request(port)
-            latencies.append(latency)
-            served_by[backend] += 1
-
-    started = time.perf_counter()
-    await asyncio.gather(*(client() for _ in range(concurrency)))
-    elapsed = time.perf_counter() - started
-    return summarize(latencies, served_by, elapsed)
-
-
-def percentile(sorted_values: list[float], p: float) -> float:
-    index = max(0, math.ceil(p / 100 * len(sorted_values)) - 1)
-    return sorted_values[index]
-
-
-def summarize(latencies: list[float], served_by: Counter, elapsed: float) -> dict:
-    values = sorted(latencies)
-    return {
-        "requests": len(values),
-        "errors": served_by.get("error", 0),
-        "throughput": len(values) / elapsed,
-        "avg": statistics.mean(values),
-        "p50": percentile(values, 50),
-        "p95": percentile(values, 95),
-        "p99": percentile(values, 99),
-        "served_by": dict(served_by),
-    }
+def show(label: str, r: dict) -> None:
+    print(f"  {label:<28} {r['throughput']:9.0f} req/s   avg {r['avg']:7.2f} ms   "
+          f"p95 {r['p95']:7.2f} ms   errors {r['errors']}")
 
 
 # ---- experiments -------------------------------------------------------
 
-def experiment_algorithms(total: int, concurrency: int, tmp: Path) -> dict:
+def experiment_algorithms(tmp: Path, total: int, concurrency: int) -> dict:
     results = {}
-    backends = start_backends(delays=True)
+    backends = start_backends(SLOW_SETUP)
     try:
         for algorithm in ALGORITHMS:
-            lb = start_lb(algorithm, tmp / f"{algorithm}.json")
+            lb = start_lb(tmp, SLOW_SETUP, algorithm=algorithm)
             try:
-                asyncio.run(run_load(LB_PORT, 30, 5))  # warm up
-                results[algorithm] = asyncio.run(run_load(LB_PORT, total, concurrency))
+                measure(LB_PORT, 30, 5)  # warm up
+                results[algorithm] = measure(LB_PORT, total, concurrency)
             finally:
                 stop([lb])
-            r = results[algorithm]
-            print(f"  {algorithm:<18} {r['throughput']:7.1f} req/s   avg {r['avg']:6.1f} ms   "
-                  f"p95 {r['p95']:6.1f} ms   errors {r['errors']}")
+            show(algorithm, results[algorithm])
     finally:
         stop(backends)
     return results
 
 
-def experiment_overhead(total: int, tmp: Path) -> dict:
-    backends = start_backends(delays=False)
+def experiment_overhead(tmp: Path, total: int) -> dict:
+    setup = FAST_SETUP[:3]
+    backends = start_backends(setup)
     try:
-        lb = start_lb("round_robin", tmp / "overhead.json")
+        lb = start_lb(tmp, setup)
         try:
-            asyncio.run(run_load(LB_PORT, 30, 1))
-            direct = asyncio.run(run_load(BACKENDS[0][1], total, 1))
-            via_lb = asyncio.run(run_load(LB_PORT, total, 1))
+            measure(LB_PORT, 30, 1)
+            direct = measure(setup[0][1], total, 1)
+            via_lb = measure(LB_PORT, total, 1)
         finally:
             stop([lb])
     finally:
         stop(backends)
-    print(f"  direct to backend   avg {direct['avg']:.2f} ms   p95 {direct['p95']:.2f} ms")
-    print(f"  through LB          avg {via_lb['avg']:.2f} ms   p95 {via_lb['p95']:.2f} ms")
+    show("direct to backend", direct)
+    show("through LB", via_lb)
     return {"direct": direct, "via_lb": via_lb}
 
 
-# ---- reports -----------------------------------------------------------
+KEEP_ALIVE_MODES = {  # label -> (LB settings, clients use keep-alive?)
+    "no reuse (v1)": ({"pool_size": 0}, False),
+    "backend pool": ({"pool_size": 100}, False),
+    "pool + client": ({"pool_size": 100}, True),
+}
 
-def write_markdown(algos: dict, overhead: dict, total: int, concurrency: int) -> None:
-    names = [b[0] for b in BACKENDS]
+
+def experiment_keep_alive(tmp: Path, total: int) -> dict:
+    setup = FAST_SETUP[:3]
+    results = {}
+    backends = start_backends(setup)
+    try:
+        for label, (settings, client_keep_alive) in KEEP_ALIVE_MODES.items():
+            lb = start_lb(tmp, setup, **settings)
+            try:
+                measure(LB_PORT, 200, 10, client_keep_alive)
+                results[label] = median_run(3, lambda: measure(LB_PORT, total, 32, client_keep_alive, processes=2))
+            finally:
+                stop([lb])
+            show(label, results[label])
+    finally:
+        stop(backends)
+    return results
+
+
+def experiment_workers(tmp: Path, total: int, client_processes: int) -> dict:
+    results = {}
+    backends = start_backends(FAST_SETUP)
+    try:
+        for workers in (1, 2, 3, 4):
+            lb = start_lb(tmp, FAST_SETUP, pool_size=100, workers=workers)
+            try:
+                time.sleep(0.5)  # let every worker start
+                label = f"{workers} worker" + ("s" if workers > 1 else "")
+                results[label] = median_run(
+                    3, lambda: measure(LB_PORT, total, 16 * client_processes, True, processes=client_processes))
+            finally:
+                stop([lb])
+            show(label, results[label])
+    finally:
+        stop(backends)
+    return results
+
+
+# ---- report ------------------------------------------------------------
+
+def write_markdown(algos, overhead, keep_alive, workers, args) -> None:
+    names = [b[0] for b in SLOW_SETUP]
+    rr, lc = algos["round_robin"], algos["least_connections"]
+    d, v = overhead["direct"], overhead["via_lb"]
+    ka = list(keep_alive.values())
+    w = list(workers.values())
     lines = [
         "# Benchmark results",
         "",
-        f"Generated by `python3 bench/benchmark.py` on {time.strftime('%Y-%m-%d')}.",
+        f"Generated by `python3 bench/benchmark.py` on {time.strftime('%Y-%m-%d')}: "
+        f"{platform.system()} {platform.machine()}, {os.cpu_count()} CPU cores, Python {platform.python_version()}. "
+        "Clients, load balancer and backends all run on this one machine, so they compete for the same CPU.",
         "",
         "## Experiment 1: algorithms with one slow server",
         "",
-        f"{total} requests, {concurrency} concurrent clients. backend-1 and backend-2 take ~20 ms "
+        f"{args.requests} requests, {args.concurrency} concurrent clients. backend-1 and backend-2 take ~20 ms "
         "(weight 3), backend-3 takes ~200 ms (weight 1).",
         "",
         "| Algorithm | Throughput (req/s) | Avg (ms) | p50 (ms) | p95 (ms) | p99 (ms) | "
@@ -201,117 +209,96 @@ def write_markdown(algos: dict, overhead: dict, total: int, concurrency: int) ->
     ]
     for algorithm, r in algos.items():
         shares = " | ".join(f"{100 * r['served_by'].get(n, 0) / r['requests']:.0f}%" for n in names)
-        lines.append(
-            f"| {algorithm} | {r['throughput']:.1f} | {r['avg']:.1f} | {r['p50']:.1f} | "
-            f"{r['p95']:.1f} | {r['p99']:.1f} | {shares} | {r['errors']} |"
-        )
-    rr, lc = algos["round_robin"], algos["least_connections"]
+        lines.append(f"| {algorithm} | {r['throughput']:.1f} | {r['avg']:.1f} | {r['p50']:.1f} | "
+                     f"{r['p95']:.1f} | {r['p99']:.1f} | {shares} | {r['errors']} |")
     lines += [
         "",
-        f"**What this shows:** round robin sends a third of the traffic to the slow server, so a third of "
-        f"the clients are stuck waiting 200 ms. Least connections never needed to be told that backend-3 is "
-        f"slow: its requests stay open longer, so it always has more active connections and gets picked "
-        f"less. That gave {100 * (lc['throughput'] / rr['throughput'] - 1):.0f}% more throughput than round robin. "
-        "Weighted round robin gets a similar result, but only because we set the weights by hand.",
+        f"**What this shows:** round robin sends a third of the traffic to the slow server, so a third of the "
+        f"clients wait 200 ms. Least connections was never told that backend-3 is slow: its requests stay open "
+        f"longer, so it always has more active connections and gets picked less. That gave "
+        f"{100 * (lc['throughput'] / rr['throughput'] - 1):.0f}% more throughput than round robin. Weighted round "
+        "robin gets a similar result, but only because the weights were set by hand.",
         "",
-        "p95 is about 200 ms for every algorithm because each one still sends more than 5% of requests to "
-        "the slow server; the difference shows in the average and the throughput.",
-    ]
-    d, v = overhead["direct"], overhead["via_lb"]
-    lines += [
+        "p95 is about 200 ms for every algorithm because each one still sends more than 5% of requests to the "
+        "slow server; the difference shows in the average and the throughput.",
+        "",
+        "![Algorithm charts](results.svg)",
         "",
         "## Experiment 2: proxy overhead",
         "",
-        f"{d['requests']} requests, one at a time, backends with no delay.",
+        f"{d['requests']} requests, one at a time, backends with no delay, a new client connection each time.",
         "",
         "| Path | Avg (ms) | p50 (ms) | p95 (ms) |",
         "|---|---|---|---|",
         f"| Client -> backend | {d['avg']:.2f} | {d['p50']:.2f} | {d['p95']:.2f} |",
         f"| Client -> load balancer -> backend | {v['avg']:.2f} | {v['p50']:.2f} | {v['p95']:.2f} |",
         "",
-        f"The load balancer adds about **{v['avg'] - d['avg']:.2f} ms** per request "
-        "(one extra TCP connection and a copy of the bytes).",
+        f"The load balancer adds about **{v['avg'] - d['avg']:.2f} ms** per request.",
         "",
-        "![Benchmark charts](results.svg)",
+        "## Experiment 3: connection reuse",
+        "",
+        f"{args.keep_alive_requests} requests from 32 clients (2 processes), 3 backends with no delay. "
+        "Each row is the median of 3 runs.",
+        "",
+        "| Mode | Throughput (req/s) | Avg (ms) | p95 (ms) | Errors |",
+        "|---|---|---|---|---|",
+    ]
+    for label, r in keep_alive.items():
+        lines.append(f"| {label} | {r['throughput']:.0f} | {r['avg']:.2f} | {r['p95']:.2f} | {r['errors']} |")
+    lines += [
+        "",
+        f"Reusing backend connections gave {ka[1]['throughput'] / ka[0]['throughput']:.1f}x the throughput of "
+        f"opening a new one for every request; keep-alive clients on top of that gave "
+        f"{ka[2]['throughput'] / ka[0]['throughput']:.1f}x. Every saved TCP handshake is a round trip and "
+        "kernel work on both sides.",
+        "",
+        "## Experiment 4: worker processes",
+        "",
+        f"{args.worker_requests} keep-alive requests from {16 * args.client_processes} clients "
+        f"({args.client_processes} processes), 6 backends with no delay. Each row is the median of 3 runs.",
+        "",
+        "| Workers | Throughput (req/s) | Avg (ms) | p95 (ms) | Errors |",
+        "|---|---|---|---|---|",
+    ]
+    for label, r in workers.items():
+        lines.append(f"| {label} | {r['throughput']:.0f} | {r['avg']:.2f} | {r['p95']:.2f} | {r['errors']} |")
+    lines += [
+        "",
+        f"Going from 1 to {len(w)} workers raised throughput {w[-1]['throughput'] / w[0]['throughput']:.1f}x. "
+        "It is less than linear because the client processes and the 6 Python backends run on the same "
+        "machine and need CPU too; with one worker, the load balancer process sits at about 100% of one core, "
+        "so it is the bottleneck that extra workers remove.",
+        "",
+        "![Connection reuse and worker charts](scaling.svg)",
         "",
     ]
     (OUT_DIR / "results.md").write_text("\n".join(lines))
 
 
-def bar_chart(parts: list[str], x0: int, title: str, values: dict[str, float], color: str, fmt: str) -> None:
-    """One vertical bar chart: a bar per algorithm, value printed on top."""
-    y0, chart_w, chart_h = 50, 250, 220
-    top = max(values.values()) * 1.2
-    parts.append(f'<text x="{x0}" y="28" font-size="14" font-weight="600" fill="#1f2328">{title}</text>')
-    for t in range(5):
-        y = y0 + chart_h - chart_h * t / 4
-        parts.append(f'<line x1="{x0}" x2="{x0 + chart_w}" y1="{y:.1f}" y2="{y:.1f}" stroke="#d0d7de"/>')
-        parts.append(f'<text x="{x0 - 6}" y="{y + 4:.1f}" text-anchor="end" fill="#656d76">{top * t / 4:.0f}</text>')
-    slot = chart_w / len(values)
-    for i, (label, value) in enumerate(values.items()):
-        bar_h = chart_h * value / top
-        x = x0 + i * slot + slot * 0.2
-        y = y0 + chart_h - bar_h
-        parts.append(f'<rect x="{x:.1f}" y="{y:.1f}" width="{slot * 0.6:.1f}" height="{bar_h:.1f}" fill="{color}" rx="2"/>')
-        parts.append(f'<text x="{x + slot * 0.3:.1f}" y="{y - 6:.1f}" text-anchor="middle" font-weight="600" fill="#1f2328">{value:{fmt}}</text>')
-        parts.append(f'<text x="{x + slot * 0.3:.1f}" y="{y0 + chart_h + 18}" text-anchor="middle" fill="#1f2328">{label}</text>')
-
-
-def write_svg(algos: dict) -> None:
-    """Three simple charts, drawn by hand so we need no plotting library."""
-    names = [b[0] for b in BACKENDS]
-    colors = {"backend-1": "#2f81f7", "backend-2": "#a371f7", "backend-3": "#f0883e"}
-    short = {"round_robin": "round robin", "weighted": "weighted", "least_connections": "least conn."}
-    width, height = 1080, 320
-    parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'font-family="system-ui, sans-serif" font-size="12">',
-        f'<rect width="{width}" height="{height}" fill="#ffffff"/>',
-    ]
-    bar_chart(parts, 50, "Throughput, req/s (higher is better)",
-              {short[a]: r["throughput"] for a, r in algos.items()}, "#2da44e", ".0f")
-    bar_chart(parts, 400, "Average latency, ms (lower is better)",
-              {short[a]: r["avg"] for a, r in algos.items()}, "#cf222e", ".0f")
-
-    # Share of requests per backend (horizontal stacked bars).
-    x1, bar_w, y0 = 730, 320, 50
-    parts.append(f'<text x="{x1}" y="28" font-size="14" font-weight="600" fill="#1f2328">Where the requests went</text>')
-    for i, (algorithm, r) in enumerate(algos.items()):
-        y = y0 + 24 + i * 60
-        parts.append(f'<text x="{x1}" y="{y - 6}" fill="#1f2328">{short[algorithm]}</text>')
-        x = x1
-        for n in names:
-            share = r["served_by"].get(n, 0) / r["requests"]
-            w = bar_w * share
-            parts.append(f'<rect x="{x:.1f}" y="{y}" width="{w:.1f}" height="26" fill="{colors[n]}"/>')
-            if share >= 0.08:
-                parts.append(f'<text x="{x + w / 2:.1f}" y="{y + 17}" text-anchor="middle" fill="#ffffff">{share:.0%}</text>')
-            x += w
-    for j, n in enumerate(names):
-        y = y0 + 210 + j * 18
-        label = f"{n} ({'slow, 200 ms' if n == 'backend-3' else 'fast, 20 ms'})"
-        parts.append(f'<rect x="{x1}" y="{y}" width="10" height="10" fill="{colors[n]}"/>')
-        parts.append(f'<text x="{x1 + 16}" y="{y + 9}" fill="#1f2328">{label}</text>')
-
-    parts.append("</svg>")
-    (OUT_DIR / "results.svg").write_text("\n".join(parts))
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Benchmark the load balancer")
-    parser.add_argument("--requests", type=int, default=600)
-    parser.add_argument("--concurrency", type=int, default=20)
+    parser.add_argument("--requests", type=int, default=600, help="experiment 1")
+    parser.add_argument("--concurrency", type=int, default=20, help="experiment 1")
+    parser.add_argument("--keep-alive-requests", type=int, default=8000, help="experiment 3")
+    parser.add_argument("--worker-requests", type=int, default=48000, help="experiment 4")
+    parser.add_argument("--client-processes", type=int, default=6, help="experiment 4")
     args = parser.parse_args()
 
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp_name:
+        tmp = Path(tmp_name)
         print(f"Experiment 1: {args.requests} requests, {args.concurrency} concurrent, backend-3 is slow")
-        algos = experiment_algorithms(args.requests, args.concurrency, Path(tmp))
+        algos = experiment_algorithms(tmp, args.requests, args.concurrency)
         print("\nExperiment 2: proxy overhead (1 client, no backend delay)")
-        overhead = experiment_overhead(300, Path(tmp))
+        overhead = experiment_overhead(tmp, 300)
+        print("\nExperiment 3: connection reuse")
+        keep_alive = experiment_keep_alive(tmp, args.keep_alive_requests)
+        print("\nExperiment 4: worker processes")
+        workers = experiment_workers(tmp, args.worker_requests, args.client_processes)
 
-    write_markdown(algos, overhead, args.requests, args.concurrency)
-    write_svg(algos)
-    print(f"\nWrote {OUT_DIR / 'results.md'} and {OUT_DIR / 'results.svg'}")
+    write_markdown(algos, overhead, keep_alive, workers, args)
+    (OUT_DIR / "results.svg").write_text(algorithms_svg(algos, [b[0] for b in SLOW_SETUP], "backend-3"))
+    (OUT_DIR / "scaling.svg").write_text(scaling_svg(keep_alive, workers))
+    print(f"\nWrote {OUT_DIR / 'results.md'}, results.svg and scaling.svg")
 
 
 if __name__ == "__main__":

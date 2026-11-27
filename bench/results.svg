@@ -4,21 +4,21 @@
 <line x1="50" x2="300" y1="270.0" y2="270.0" stroke="#d0d7de"/>
 <text x="44" y="274.0" text-anchor="end" fill="#656d76">0</text>
 <line x1="50" x2="300" y1="215.0" y2="215.0" stroke="#d0d7de"/>
-<text x="44" y="219.0" text-anchor="end" fill="#656d76">119</text>
+<text x="44" y="219.0" text-anchor="end" fill="#656d76">146</text>
 <line x1="50" x2="300" y1="160.0" y2="160.0" stroke="#d0d7de"/>
-<text x="44" y="164.0" text-anchor="end" fill="#656d76">238</text>
+<text x="44" y="164.0" text-anchor="end" fill="#656d76">292</text>
 <line x1="50" x2="300" y1="105.0" y2="105.0" stroke="#d0d7de"/>
-<text x="44" y="109.0" text-anchor="end" fill="#656d76">357</text>
+<text x="44" y="109.0" text-anchor="end" fill="#656d76">438</text>
 <line x1="50" x2="300" y1="50.0" y2="50.0" stroke="#d0d7de"/>
-<text x="44" y="54.0" text-anchor="end" fill="#656d76">477</text>
-<rect x="66.7" y="167.4" width="50.0" height="102.6" fill="#2da44e" rx="2"/>
-<text x="91.7" y="161.4" text-anchor="middle" font-weight="600" fill="#1f2328">222</text>
+<text x="44" y="54.0" text-anchor="end" fill="#656d76">584</text>
+<rect x="66.7" y="185.5" width="50.0" height="84.5" fill="#2da44e" rx="2"/>
+<text x="91.7" y="179.5" text-anchor="middle" font-weight="600" fill="#1f2328">224</text>
 <text x="91.7" y="288" text-anchor="middle" fill="#1f2328">round robin</text>
-<rect x="150.0" y="104.8" width="50.0" height="165.2" fill="#2da44e" rx="2"/>
-<text x="175.0" y="98.8" text-anchor="middle" font-weight="600" fill="#1f2328">358</text>
+<rect x="150.0" y="133.7" width="50.0" height="136.3" fill="#2da44e" rx="2"/>
+<text x="175.0" y="127.7" text-anchor="middle" font-weight="600" fill="#1f2328">362</text>
 <text x="175.0" y="288" text-anchor="middle" fill="#1f2328">weighted</text>
 <rect x="233.3" y="86.7" width="50.0" height="183.3" fill="#2da44e" rx="2"/>
-<text x="258.3" y="80.7" text-anchor="middle" font-weight="600" fill="#1f2328">397</text>
+<text x="258.3" y="80.7" text-anchor="middle" font-weight="600" fill="#1f2328">487</text>
 <text x="258.3" y="288" text-anchor="middle" fill="#1f2328">least conn.</text>
 <text x="400" y="28" font-size="14" font-weight="600" fill="#1f2328">Average latency, ms (lower is better)</text>
 <line x1="400" x2="650" y1="270.0" y2="270.0" stroke="#d0d7de"/>
@@ -30,15 +30,15 @@
 <line x1="400" x2="650" y1="105.0" y2="105.0" stroke="#d0d7de"/>
 <text x="394" y="109.0" text-anchor="end" fill="#656d76">77</text>
 <line x1="400" x2="650" y1="50.0" y2="50.0" stroke="#d0d7de"/>
-<text x="394" y="54.0" text-anchor="end" fill="#656d76">103</text>
+<text x="394" y="54.0" text-anchor="end" fill="#656d76">102</text>
 <rect x="416.7" y="86.7" width="50.0" height="183.3" fill="#cf222e" rx="2"/>
-<text x="441.7" y="80.7" text-anchor="middle" font-weight="600" fill="#1f2328">86</text>
+<text x="441.7" y="80.7" text-anchor="middle" font-weight="600" fill="#1f2328">85</text>
 <text x="441.7" y="288" text-anchor="middle" fill="#1f2328">round robin</text>
-<rect x="500.0" y="159.8" width="50.0" height="110.2" fill="#cf222e" rx="2"/>
-<text x="525.0" y="153.8" text-anchor="middle" font-weight="600" fill="#1f2328">52</text>
+<rect x="500.0" y="160.8" width="50.0" height="109.2" fill="#cf222e" rx="2"/>
+<text x="525.0" y="154.8" text-anchor="middle" font-weight="600" fill="#1f2328">51</text>
 <text x="525.0" y="288" text-anchor="middle" fill="#1f2328">weighted</text>
-<rect x="583.3" y="170.2" width="50.0" height="99.8" fill="#cf222e" rx="2"/>
-<text x="608.3" y="164.2" text-anchor="middle" font-weight="600" fill="#1f2328">47</text>
+<rect x="583.3" y="188.7" width="50.0" height="81.3" fill="#cf222e" rx="2"/>
+<text x="608.3" y="182.7" text-anchor="middle" font-weight="600" fill="#1f2328">38</text>
 <text x="608.3" y="288" text-anchor="middle" fill="#1f2328">least conn.</text>
 <text x="730" y="28" font-size="14" font-weight="600" fill="#1f2328">Where the requests went</text>
 <text x="730" y="68" fill="#1f2328">round robin</text>
@@ -56,12 +56,11 @@
 <rect x="1004.1" y="134" width="45.9" height="26" fill="#f0883e"/>
 <text x="1027.1" y="151" text-anchor="middle" fill="#ffffff">14%</text>
 <text x="730" y="188" fill="#1f2328">least conn.</text>
-<rect x="730.0" y="194" width="151.5" height="26" fill="#2f81f7"/>
-<text x="805.7" y="211" text-anchor="middle" fill="#ffffff">47%</text>
-<rect x="881.5" y="194" width="136.0" height="26" fill="#a371f7"/>
-<text x="949.5" y="211" text-anchor="middle" fill="#ffffff">42%</text>
-<rect x="1017.5" y="194" width="32.5" height="26" fill="#f0883e"/>
-<text x="1033.7" y="211" text-anchor="middle" fill="#ffffff">10%</text>
+<rect x="730.0" y="194" width="148.8" height="26" fill="#2f81f7"/>
+<text x="804.4" y="211" text-anchor="middle" fill="#ffffff">46%</text>
+<rect x="878.8" y="194" width="148.8" height="26" fill="#a371f7"/>
+<text x="953.2" y="211" text-anchor="middle" fill="#ffffff">46%</text>
+<rect x="1027.6" y="194" width="22.4" height="26" fill="#f0883e"/>
 <rect x="730" y="260" width="10" height="10" fill="#2f81f7"/>
 <text x="746" y="269" fill="#1f2328">backend-1 (fast, 20 ms)</text>
 <rect x="730" y="278" width="10" height="10" fill="#a371f7"/>
