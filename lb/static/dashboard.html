@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Load Balancer Dashboard</title>
+<link rel="icon" href="data:,"><!-- empty icon, so the browser doesn't ask the backends for /favicon.ico -->
+<style>
+  :root {
+    --bg: #0f1419; --panel: #171e26; --border: #26313d; --text: #e6edf3;
+    --muted: #8b98a5; --up: #3fb950; --down: #f85149; --accent: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px 24px; margin-bottom: 20px; }
+  h1 { font-size: 20px; margin: 0; font-weight: 600; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  .summary { display: flex; gap: 20px; color: var(--muted); flex-wrap: wrap; }
+  .summary b { color: var(--text); font-variant-numeric: tabular-nums; }
+  .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--color); border-radius: 10px; padding: 14px 16px; }
+  .card.down { opacity: .75; border-left-color: var(--down); }
+  .card-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+  .card-head span.name { font-weight: 600; }
+  .pill { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 99px; }
+  .pill.up { background: rgba(63,185,80,.15); color: var(--up); }
+  .pill.down { background: rgba(248,81,73,.15); color: var(--down); }
+  .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; color: var(--muted); font-size: 13px; }
+  .metrics b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .bar { height: 6px; background: var(--border); border-radius: 3px; margin-top: 12px; overflow: hidden; }
+  .bar div { height: 100%; background: var(--color); transition: width .4s; }
+  .addr { color: var(--muted); font-size: 12px; }
+  svg { width: 100%; height: 220px; display: block; }
+  .legend { display: flex; gap: 16px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .row { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; }
+  @media (max-width: 800px) { .row { grid-template-columns: 1fr; } }
+  .log { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; font-size: 13px; }
+  .log li { padding: 4px 0; border-bottom: 1px solid var(--border); }
+  .log time { color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
+  .log .up { color: var(--up); } .log .down { color: var(--down); }
+  button { background: var(--accent); color: #0b1117; border: 0; border-radius: 6px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .traffic { display: flex; gap: 10px; align-items: center; margin-left: auto; }
+  .traffic span { color: var(--muted); font-size: 13px; }
+  .error { color: var(--down); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Load Balancer</h1>
+    <div class="summary">
+      <span>algorithm <b id="algorithm">-</b></span>
+      <span>uptime <b id="uptime">-</b></span>
+      <span>requests <b id="total">-</b></span>
+      <span>healthy <b id="healthy">-</b></span>
+    </div>
+    <div class="traffic">
+      <span id="traffic-result"></span>
+      <button id="send">Send 50 requests</button>
+    </div>
+  </header>
+
+  <div class="cards" id="cards"></div>
+
+  <div class="row">
+    <section class="panel">
+      <h2>Requests per second (last 60 s)</h2>
+      <svg id="chart" viewBox="0 0 600 220" preserveAspectRatio="none"></svg>
+      <div class="legend" id="legend"></div>
+    </section>
+    <section class="panel">
+      <h2>Events</h2>
+      <ul class="log" id="log"><li><time>--:--:--</time>waiting for data...</li></ul>
+    </section>
+  </div>
+</main>
+
+<script>
+// Polls /lb/stats every second and redraws the page.
+// Requests per second = growth of total_requests since the previous poll.
+const COLORS = ["#58a6ff", "#d2a8ff", "#ffa657", "#7ee787", "#ff7b72", "#79c0ff"];
+const HISTORY = 60;             // seconds of chart history
+const history = {};             // backend name -> array of req/s values
+let previous = null;            // last stats response
+let previousTime = 0;
+
+const $ = (id) => document.getElementById(id);
+
+function logEvent(text, cls) {
+  const li = document.createElement("li");
+  li.innerHTML = `<time>${new Date().toLocaleTimeString()}</time><span class="${cls || ""}">${text}</span>`;
+  const log = $("log");
+  if (log.dataset.started !== "yes") { log.innerHTML = ""; log.dataset.started = "yes"; }
+  log.prepend(li);
+}
+
+function renderCards(stats) {
+  const total = stats.backends.reduce((sum, b) => sum + b.total_requests, 0) || 1;
+  $("cards").innerHTML = stats.backends.map((b, i) => `
+    <div class="card ${b.healthy ? "" : "down"}" style="--color:${COLORS[i % COLORS.length]}">
+      <div class="card-head">
+        <span class="name">${b.name}</span>
+        <span class="pill ${b.healthy ? "up" : "down"}">${b.healthy ? "UP" : "DOWN"}</span>
+      </div>
+      <div class="addr">${b.address} &middot; weight ${b.weight}</div>
+      <div class="metrics" style="margin-top:10px">
+        <span>active <b>${b.active_connections}</b></span>
+        <span>total <b>${b.total_requests}</b></span>
+        <span>failed <b>${b.failed_requests}</b></span>
+        <span>avg <b>${b.avg_response_ms} ms</b></span>
+      </div>
+      <div class="bar"><div style="width:${(100 * b.total_requests / total).toFixed(1)}%"></div></div>
+    </div>`).join("");
+}
+
+function renderChart(stats) {
+  const all = stats.backends.flatMap((b) => history[b.name] || []);
+  const max = Math.max(5, ...all);
+  const w = 600, h = 220, pad = 20;
+  const x = (i) => (i / (HISTORY - 1)) * w;
+  const y = (v) => h - pad - (v / max) * (h - 2 * pad);
+
+  let svg = "";
+  for (let t = 0; t <= 4; t++) {           // horizontal grid lines with labels
+    const v = (max * t) / 4;
+    svg += `<line x1="0" x2="${w}" y1="${y(v)}" y2="${y(v)}" stroke="#26313d" />`;
+    svg += `<text x="4" y="${y(v) - 4}" fill="#8b98a5" font-size="10">${v.toFixed(0)}</text>`;
+  }
+  stats.backends.forEach((b, i) => {
+    const values = history[b.name] || [];
+    const offset = HISTORY - values.length;   // right-align the newest point
+    const points = values.map((v, j) => `${x(offset + j).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+    svg += `<polyline points="${points}" fill="none" stroke="${COLORS[i % COLORS.length]}" stroke-width="2" />`;
+  });
+  $("chart").innerHTML = svg;
+  $("legend").innerHTML = stats.backends
+    .map((b, i) => `<span><i style="background:${COLORS[i % COLORS.length]}"></i>${b.name}</span>`).join("");
+}
+
+function trackChanges(stats, now) {
+  const elapsed = previous ? (now - previousTime) / 1000 : 1;
+  stats.backends.forEach((b, i) => {
+    const before = previous && previous.backends[i];
+    const rps = before ? Math.max(0, (b.total_requests - before.total_requests) / elapsed) : 0;
+    (history[b.name] ||= []).push(rps);
+    if (history[b.name].length > HISTORY) history[b.name].shift();
+
+    if (!before) logEvent(`${b.name} is ${b.healthy ? "UP" : "DOWN"}`, b.healthy ? "up" : "down");
+    else if (before.healthy !== b.healthy) {
+      logEvent(b.healthy ? `${b.name} came back UP` : `${b.name} went DOWN`, b.healthy ? "up" : "down");
+    }
+  });
+}
+
+async function poll() {
+  try {
+    const stats = await (await fetch("/lb/stats")).json();
+    const now = Date.now();
+    trackChanges(stats, now);
+    previous = stats; previousTime = now;
+
+    $("algorithm").textContent = stats.algorithm;
+    $("uptime").textContent = `${Math.floor(stats.uptime_seconds)} s`;
+    $("total").textContent = stats.total_requests;
+    $("healthy").textContent = `${stats.healthy_backends} / ${stats.backends.length}`;
+    renderCards(stats);
+    renderChart(stats);
+  } catch (e) {
+    $("healthy").innerHTML = `<span class="error">load balancer unreachable</span>`;
+  }
+}
+
+// Sends 50 requests through the load balancer, 5 at a time.
+$("send").onclick = async () => {
+  const button = $("send");
+  button.disabled = true;
+  let ok = 0, failed = 0, next = 0;
+  async function worker() {
+    while (next < 50) {
+      next++;
+      try { (await fetch("/?from=dashboard", { cache: "no-store" })).ok ? ok++ : failed++; }
+      catch { failed++; }
+    }
+  }
+  await Promise.all(Array.from({ length: 5 }, worker));
+  $("traffic-result").textContent = `${ok} ok, ${failed} failed`;
+  logEvent(`sent 50 requests: ${ok} ok, ${failed} failed`);
+  button.disabled = false;
+};
+
+poll();
+setInterval(poll, 1000);
+</script>
+</body>
+</html>

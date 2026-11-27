@@ -15,6 +15,7 @@ another backend. Once response bytes reach the client it is too late to retry.
 import asyncio
 import logging
 import time
+from pathlib import Path
 
 from .algorithms import make_algorithm
 from .backend import Backend
@@ -27,6 +28,8 @@ log = logging.getLogger("lb.proxy")
 CHUNK_SIZE = 64 * 1024
 CLIENT_READ_TIMEOUT = 10.0
 STATS_PATH = "/lb/stats"
+DASHBOARD_PATH = "/lb/dashboard"
+DASHBOARD_HTML = (Path(__file__).parent / "static" / "dashboard.html").read_bytes()
 
 
 class BackendFailed(Exception):
@@ -83,6 +86,8 @@ class LoadBalancer:
                 return
             if request.path == STATS_PATH:
                 writer.write(json_response(self.stats()))
+            elif request.path == DASHBOARD_PATH:
+                writer.write(build_response(200, "OK", DASHBOARD_HTML, "text/html; charset=utf-8"))
             else:
                 self.total_requests += 1
                 await self.forward(request, writer, client_ip)
@@ -124,6 +129,7 @@ class LoadBalancer:
     async def _proxy_to(self, backend: Backend, request: Request, client_writer, client_ip: str) -> None:
         # Step 1: connect and get the first bytes back. Any failure here is
         # safe to retry, because the client has not seen anything yet.
+        started = time.perf_counter()
         try:
             b_reader, b_writer = await asyncio.wait_for(
                 asyncio.open_connection(backend.host, backend.port), self.config.connect_timeout
@@ -149,6 +155,8 @@ class LoadBalancer:
             while chunk := await b_reader.read(CHUNK_SIZE):
                 client_writer.write(chunk)
                 await client_writer.drain()
+            backend.completed_requests += 1
+            backend.total_response_ms += (time.perf_counter() - started) * 1000
         finally:
             backend.active_connections -= 1
             b_writer.close()

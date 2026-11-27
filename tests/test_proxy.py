@@ -99,6 +99,14 @@ class ProxyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stats["algorithm"], "round_robin")
         self.assertEqual(stats["total_requests"], 4)
         self.assertEqual(sum(b["total_requests"] for b in stats["backends"]), 4)
+        self.assertTrue(all(b["avg_response_ms"] > 0 for b in stats["backends"]))
+
+    async def test_dashboard_is_served(self):
+        await self.start_lb()
+        status, body = await http_request(self.lb.port, path="/lb/dashboard")
+        self.assertEqual(status, 200)
+        self.assertIn(b"Load Balancer Dashboard", body)
+        self.assertEqual(self.lb.total_requests, 0)  # dashboard is not proxied
 
     async def test_garbage_request_gives_400(self):
         await self.start_lb()
