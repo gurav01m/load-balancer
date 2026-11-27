@@ -12,22 +12,24 @@ jobs:
       matrix:
         python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - name: Unit and end-to-end tests
         run: python -m unittest -v
-      - name: Failover demo
-        run: python demo/run_demo.py --algorithm least_connections
+      - name: Demos (failover, sticky sessions, circuit breaker, rate limit)
+        run: python demo/run_demo.py --scenario all --algorithm least_connections
+      - name: Quick benchmark
+        run: python bench/benchmark.py --requests 200 --keep-alive-requests 2000 --worker-requests 6000 --client-processes 2
 
   docker:
     name: Docker Compose smoke test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Start load balancer and 3 backends
-        run: docker compose up -d --build
+      - uses: actions/checkout@v5
+      - name: Start load balancer (2 workers) and 3 backends
+        run: WORKERS=2 docker compose up -d --build
       - name: Wait until all 3 backends are healthy
         run: |
           for i in $(seq 30); do
@@ -41,6 +43,10 @@ jobs:
         run: |
           for i in $(seq 30); do curl -sf localhost:8080/; done \
             | python3 -c "import sys,json,collections; c=collections.Counter(json.loads(l)['backend'] for l in sys.stdin); print(dict(c)); assert len(c) == 3 and sum(c.values()) == 30"
+      - name: Stats add up across both workers
+        run: |
+          sleep 1
+          curl -sf localhost:8080/lb/stats | python3 -c "import sys,json; s=json.load(sys.stdin); print(s['workers'], s['total_requests']); assert s['workers'] == 2 and s['total_requests'] >= 30"
       - name: Failover when backend-2 stops
         run: |
           docker compose stop backend-2

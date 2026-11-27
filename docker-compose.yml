@@ -2,11 +2,12 @@
 #   dashboard: http://localhost:8080/lb/dashboard
 #   failover:  docker compose stop backend-2   /   docker compose start backend-2
 #   algorithm: ALGORITHM=least_connections docker compose up --build
+#   cores:     WORKERS=4 docker compose up --build
 
 services:
   lb:
     build: .
-    command: python -m lb --config config.docker.json --algorithm ${ALGORITHM:-round_robin}
+    command: python -m lb --config config.docker.json --algorithm ${ALGORITHM:-round_robin} --workers ${WORKERS:-1}
     ports:
       - "8080:8080"
     depends_on:
